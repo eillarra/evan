@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from urllib.parse import urlsplit, urlunsplit
@@ -5,6 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 import sentry_sdk
 from django.core.exceptions import DisallowedHost, ImproperlyConfigured
 from sentry_sdk.integrations.django import DjangoIntegration
+from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.redis import RedisIntegration
 from sentry_sdk.types import DataCollectionUserOptions
 
@@ -110,7 +112,12 @@ sentry_sdk.init(
     dsn=os.environ.get("SENTRY_DJANGO_DSN", None),
     release=os.environ.get("GIT_REV", None),
     environment=os.environ.get("DJANGO_ENV", "production"),
-    integrations=[DjangoIntegration(), RedisIntegration()],
+    integrations=[
+        DjangoIntegration(),
+        RedisIntegration(),
+        # SDK 3 logs at ``level`` and above; ``event_level`` stays unset.
+        LoggingIntegration(level=logging.WARNING),
+    ],
     before_send=before_send,
     traces_sample_rate=0.1,
     data_collection=_SENTRY_DATA_COLLECTION,
