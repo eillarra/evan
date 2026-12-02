@@ -35,6 +35,10 @@ def test_production_template_engine_is_not_in_debug() -> None:
     env = {
         **os.environ,
         "DJANGO_SETTINGS_MODULE": "evan.settings.production",
+        "DJANGO_SECRET_KEY": "test",
+        "DJANGO_ALLOWED_HOST": "evan.ugent.be",
+        "DATABASE_URL": "mysql://build@localhost/build",
+        "REDIS_URL": "redis://redis.example:6379",
         "UGENT_TENANT_ID": "test-tenant",
     }
     result = subprocess.run(
