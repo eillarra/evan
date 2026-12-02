@@ -216,6 +216,22 @@ def test_production_compressor_cache_is_local(monkeypatch: pytest.MonkeyPatch) -
     assert production.COMPRESS_CACHE_BACKEND == "staticfiles"
 
 
+def test_production_sentry_release_follows_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image build SHA and environment reach Sentry.
+
+    :param monkeypatch: pytest monkeypatch fixture.
+    """
+    captured: dict[str, Any] = {}
+
+    def recording_init(*_args: Any, **kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    _import_production(monkeypatch, init=recording_init, DJANGO_ENV="tst", GIT_REV="abc123")
+
+    assert captured["release"] == "abc123"
+    assert captured["environment"] == "tst"
+
+
 _SETTINGS_PROBE = """
 import sentry_sdk
 sentry_sdk.init = lambda *args, **kwargs: None
