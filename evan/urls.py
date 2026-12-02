@@ -5,6 +5,7 @@ from django.contrib import admin
 from django.urls import path
 
 from evan.site.views.files import MediaFileView
+from evan.site.views.health import health
 
 
 admin.autodiscover()
@@ -12,6 +13,7 @@ admin.autodiscover()
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    path("health/", health, name="health"),
     path("api/", include("evan.api.urls")),
     # allauth
     path("u/", include("allauth.urls")),
