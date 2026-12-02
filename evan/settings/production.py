@@ -1,8 +1,9 @@
 import os
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 import sentry_sdk
-from django.core.exceptions import DisallowedHost
+from django.core.exceptions import DisallowedHost, ImproperlyConfigured
 from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.integrations.redis import RedisIntegration
 
@@ -11,9 +12,22 @@ from evan.services.s3 import S3_CLIENT_CONFIG
 from .base import *  # noqa
 
 
+_secret_key = os.environ.get("DJANGO_SECRET_KEY")
+if not _secret_key or _secret_key == "DJANGO_SECRET_KEY":
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set in production.")
+SECRET_KEY = _secret_key
+
 DEBUG = False
 
-ALLOWED_HOSTS = (os.environ.get("DJANGO_ALLOWED_HOST", "evan.ugent.be"),)
+_site_host = (os.environ.get("DJANGO_ALLOWED_HOST") or "").strip()
+if not _site_host:
+    raise ImproperlyConfigured("DJANGO_ALLOWED_HOST must be set in production.")
+if any(char in _site_host for char in "*,/:") or any(char.isspace() for char in _site_host):
+    raise ImproperlyConfigured(f"DJANGO_ALLOWED_HOST must be a bare hostname (got {_site_host!r}).")
+_allowed_hosts = [_site_host]
+if nomad_ip := os.environ.get("NOMAD_IP_http"):  # noqa: SIM112 -- Nomad names it after the port label.
+    _allowed_hosts.append(nomad_ip)
+ALLOWED_HOSTS = tuple(_allowed_hosts)
 MEDIA_ROOT = "/storage/media/"
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
@@ -21,6 +35,7 @@ SECURE_HSTS_SECONDS = 31536000
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 CSRF_USE_SESSIONS = True
+CSRF_TRUSTED_ORIGINS = [f"https://{_site_host}"]
 
 
 # https://docs.djangoproject.com/en/dev/ref/settings/#storages
@@ -42,6 +57,10 @@ STORAGES = {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
 }
+
+# Offline compression caches file mtimes; keep that cache local so the image
+# build never depends on Redis.
+COMPRESS_CACHE_BACKEND = "staticfiles"
 
 
 # https://docs.sentry.io/platforms/python/guides/django/
@@ -74,10 +93,56 @@ sentry_sdk.init(
 
 # https://docs.djangoproject.com/en/dev/topics/cache/
 
+# ``REDIS_URL`` is database-less; each consumer selects its own logical DB,
+# so one shared Valkey instance can host several apps. The defaults are the
+# DB pair allocated to evan in the shared instance.
+_REDIS_URL = (os.environ.get("REDIS_URL") or "").strip()
+if not _REDIS_URL:
+    raise ImproperlyConfigured("REDIS_URL must be set in production.")
+_REDIS_PARTS = urlsplit(_REDIS_URL)
+if _REDIS_PARTS.scheme not in {"redis", "rediss"} or not _REDIS_PARTS.netloc:
+    raise ImproperlyConfigured("REDIS_URL must be a redis:// or rediss:// URL.")
+if _REDIS_PARTS.path not in ("", "/"):
+    raise ImproperlyConfigured("REDIS_URL must not include a database path.")
+
+
+def _redis_db(env_var: str, default: str) -> int:
+    """Return the non-negative logical DB number from ``env_var``.
+
+    :param env_var: Name of the environment variable holding the DB number.
+    :param default: Value used when the variable is not set.
+    :returns: The logical DB number.
+    :raises ImproperlyConfigured: When the value is not a non-negative integer.
+    """
+    value = os.environ.get(env_var, default)
+    if not value.isascii() or not value.isdigit():
+        raise ImproperlyConfigured(f"{env_var} must be a non-negative integer (got {value!r}).")
+    number = int(value)
+    if number >= 32:
+        raise ImproperlyConfigured(f"{env_var} must be between 0 and 31 (got {number}).")
+    return number
+
+
+_REDIS_CACHE_DB = _redis_db("REDIS_CACHE_DB", "0")
+_REDIS_HUEY_DB = _redis_db("REDIS_HUEY_DB", "1")
+if _REDIS_CACHE_DB == _REDIS_HUEY_DB:
+    raise ImproperlyConfigured("REDIS_CACHE_DB and REDIS_HUEY_DB must differ.")
+
+
+def _redis_url(db: int) -> str:
+    """Return the Redis URL pointing at the given logical DB.
+
+    :param db: Logical DB number.
+    :returns: The Redis URL for that DB.
+    """
+    return urlunsplit(_REDIS_PARTS._replace(path=f"/{db}"))
+
+
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
-        "LOCATION": os.environ.get("REDIS_URL"),
+        "LOCATION": _redis_url(_REDIS_CACHE_DB),
+        "KEY_PREFIX": "evan",
     },
     "staticfiles": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
@@ -154,7 +219,7 @@ HUEY = {
     "immediate": False,
     "name": "evan",
     "connection": {
-        "url": f"{os.environ.get('REDIS_URL', 'redis://localhost:6379')}/10",
+        "url": _redis_url(_REDIS_HUEY_DB),
     },
 }
 
