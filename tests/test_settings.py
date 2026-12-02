@@ -216,6 +216,34 @@ def test_production_compressor_cache_is_local(monkeypatch: pytest.MonkeyPatch) -
     assert production.COMPRESS_CACHE_BACKEND == "staticfiles"
 
 
+def test_production_sentry_init_options_are_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sentry config must only use options the installed SDK still accepts.
+
+    The Docker build imports production settings for real, so an option removed
+    by an SDK upgrade breaks the image build while mocked tests stay green.
+    ``_get_options`` is the SDK's own validator; it also resolves the
+    ``data_collection`` defaults, so the assertions cover the privacy policy.
+
+    :param monkeypatch: pytest monkeypatch fixture.
+    """
+    resolved: dict[str, Any] = {}
+
+    def recording_init(*args: Any, **kwargs: Any) -> None:
+        resolved.update(sentry_sdk.client._get_options(*args, **kwargs))
+
+    _import_production(monkeypatch, init=recording_init)
+    data_collection = resolved["data_collection"]
+
+    assert data_collection["user_info"] is False
+    assert data_collection["http_bodies"] == []
+    assert data_collection["queues"] is False
+    assert data_collection["database_query_data"] is False
+    assert data_collection["stack_frame_variables"] is False
+    assert data_collection["cookies"] == {"mode": "off"}
+    assert data_collection["url_query_params"] == {"mode": "off"}
+    assert data_collection["http_headers"]["request"]["mode"] == "denylist"
+
+
 def test_production_sentry_release_follows_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """The image build SHA and environment reach Sentry.
 
