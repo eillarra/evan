@@ -10,7 +10,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /app
 COPY uv.lock pyproject.toml ./
 # Using uv to install directly to system as you had it
-RUN uv export --no-dev --no-emit-project > requirements.txt && \
+RUN uv export --frozen --no-dev --no-emit-project > requirements.txt && \
     uv pip install --system --no-cache -r requirements.txt
 
 # Stage 2: Node builder (Switching to slim to match Python base)
@@ -30,6 +30,9 @@ RUN yarn build
 # Stage 3: Production image
 FROM python:3.14-slim AS production
 
+ARG GIT_REV=dev
+ENV GIT_REV=${GIT_REV}
+
 # System dependencies for MySQL, WeasyPrint and Cairo (svglib/pycairo)
 RUN apt-get update && \
   apt-get install -y --no-install-recommends default-libmysqlclient-dev libcairo2 weasyprint && \
@@ -47,4 +50,16 @@ COPY . /app
 # 3. Copy the built frontend assets LAST (This prevents them from being overwritten)
 COPY --from=node-builder /app/vue/dist /app/vue/dist
 
-# No CMD needed; Dokku uses your Procfile
+# Nomad has no predeploy hook: bake the collected static files into the image.
+# Production settings so WhiteNoise gets its hashed manifest; nothing connects.
+RUN DJANGO_ENV=production \
+    DJANGO_SECRET_KEY=build \
+    DJANGO_ALLOWED_HOST=build \
+    DATABASE_URL=mysql://build@localhost/build \
+    UGENT_TENANT_ID=build \
+    REDIS_URL=redis://localhost:6379 \
+    sh -c 'python manage.py collectstatic --noinput -v 0 && \
+           python manage.py compress -v 0 && \
+           python manage.py collectstatic --noinput -v 0'
+
+# No CMD: the Nomad job sets gunicorn (web) and run_huey (worker) explicitly.
